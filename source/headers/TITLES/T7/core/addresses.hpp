@@ -764,6 +764,7 @@ namespace t7_addr
         inline constexpr uintptr_t R_GetSceneResolutionSlot = 0xBAEA80;
         inline constexpr uintptr_t CG_SceneResolutionReturn = 0x6F4D23;
         inline constexpr uintptr_t R_Init_displaySize = 0xB86573;
+        inline constexpr uintptr_t R_Init_skipTemporalTargets = 0xB87958;
         inline constexpr uintptr_t outputHeight = 0x73A200E;
         inline constexpr uintptr_t r_uhdMode = 0x717F3F8;
         inline constexpr uintptr_t R_CreateRenderTarget = 0xBAEE60;

@@ -11,11 +11,17 @@ static constexpr int OUTPUT_4K = 2160;
 static constexpr int32_t UHD_MODE_1080P = 0;
 static constexpr uint64_t POOL_PRO = 0x19710000;
 static constexpr uint64_t POOL_PER_SCENE = 300ull * 1024 * 1024;
+// A 4K output starts with a bigger pool. Its need, measured up to 200%, is 380 MB + 251 MB per 1080p scene; the rest is margin.
+static constexpr uint64_t POOL_4K_PER_SCENE = 252ull * 1024 * 1024;
+static constexpr uint64_t POOL_4K_SPARE = 368ull * 1024 * 1024;
 static constexpr uint64_t POOL_ALIGN = 2ull * 1024 * 1024;
+static constexpr uint8_t SKIP_TEMPORAL_TARGETS[] = { 0x74, 0x29 };
+static constexpr uint8_t MAKE_TEMPORAL_TARGETS[] = { 0x90, 0x90 };
 
 static int g_percent = PERCENT_NATIVE;
 static int g_limit = PERCENT_NATIVE;
 static int g_most = PERCENT_NATIVE;
+static uint64_t g_pool_added = 0;
 
 static void read_saved_percent(const console_args_t& args, void* user)
 {
@@ -57,6 +63,7 @@ int t7_render_limit()
     return g_limit;
 }
 
+// The output height is not known yet when this memory is set aside, so it is the need of a 1080p output, which is the larger one.
 static size_t extra_bytes(int percent)
 {
     const uint64_t native = (uint64_t)PERCENT_NATIVE * PERCENT_NATIVE;
@@ -66,6 +73,17 @@ static size_t extra_bytes(int percent)
         return 0;
 
     return (size_t)((POOL_PER_SCENE * (wanted - native) / native + POOL_ALIGN - 1) & ~(POOL_ALIGN - 1));
+}
+
+static uint64_t extra_bytes_4k(int percent)
+{
+    const uint64_t native = (uint64_t)PERCENT_NATIVE * PERCENT_NATIVE;
+    const uint64_t scenes = POOL_4K_PER_SCENE * ((uint64_t)percent * percent) / native;
+
+    if (percent <= PERCENT_NATIVE || scenes <= POOL_4K_SPARE)
+        return 0;
+
+    return (scenes - POOL_4K_SPARE + POOL_ALIGN - 1) & ~(POOL_ALIGN - 1);
 }
 
 size_t t7_render_fit(size_t spare)
@@ -87,13 +105,30 @@ size_t t7_render_fit(size_t spare)
 
 static uintptr_t size_buffer_pool(hook_context_t* context)
 {
-    uint64_t extra = extra_bytes(g_percent);
-
-    if (context->r15 > POOL_PRO)
-        extra = extra > POOL_PER_SCENE ? extra - POOL_PER_SCENE : 0;
-
-    context->r15 += extra;
+    g_pool_added = context->r15 > POOL_PRO ? extra_bytes_4k(g_percent) : extra_bytes(g_percent);
+    context->r15 += g_pool_added;
     return 0;
+}
+
+// At a 4K output the game draws in checkerboard mode, which only works at its own size, and doesn't create the temporal
+// targets that every other mode draws into. Leaving checkerboard without creating them freezes the GPU.
+static bool leave_checkerboard(uintptr_t base)
+{
+    static bool made = false;
+    const uintptr_t skip = base + t7_addr::drawing::R_Init_skipTemporalTargets;
+    const uintptr_t mode = *(const uintptr_t*)(base + t7_addr::drawing::r_uhdMode);
+
+    if (!mode || !readable(mode, T7_DVAR_CURRENT + sizeof(int32_t)))
+        return false;
+
+    if (!made)
+        made = !memcmp((const void*)skip, SKIP_TEMPORAL_TARGETS, sizeof(SKIP_TEMPORAL_TARGETS))
+            && patch_code(skip, MAKE_TEMPORAL_TARGETS, sizeof(MAKE_TEMPORAL_TARGETS));
+
+    if (made)
+        *(volatile int32_t*)(mode + T7_DVAR_CURRENT) = UHD_MODE_1080P;
+
+    return made;
 }
 
 static uintptr_t size_scene(hook_context_t* context)
@@ -103,12 +138,11 @@ static uintptr_t size_scene(hook_context_t* context)
 
     const uintptr_t base = (uintptr_t)get_base_address();
 
-    if (*(const uint16_t*)(base + t7_addr::drawing::outputHeight) == OUTPUT_4K)
+    if (*(const uint16_t*)(base + t7_addr::drawing::outputHeight) == OUTPUT_4K && !leave_checkerboard(base))
     {
-        const uintptr_t mode = *(const uintptr_t*)(base + t7_addr::drawing::r_uhdMode);
-
-        if (mode && readable(mode, T7_DVAR_CURRENT + sizeof(int32_t)))
-            *(volatile int32_t*)(mode + T7_DVAR_CURRENT) = UHD_MODE_1080P;
+        log_warning("graphics", "the render resolution stays at 100%%, the game's 4K mode could not be changed");
+        g_percent = PERCENT_NATIVE;
+        return 0;
     }
 
     context->rcx = (uint32_t)scaled(SCENE_WIDTH, SCENE_WIDTH_ALIGN);
@@ -116,7 +150,7 @@ static uintptr_t size_scene(hook_context_t* context)
     g_limit = g_percent;
 
     log_info("graphics", "Render resolution: %dx%d (%d%%), %u MB more for render buffers", (int)context->rcx, (int)context->rdx, g_percent,
-        (unsigned)(extra_bytes(g_percent) >> 20));
+        (unsigned)(g_pool_added >> 20));
     return 0;
 }
 
