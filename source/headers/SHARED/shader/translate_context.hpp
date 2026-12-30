@@ -21,7 +21,7 @@ inline constexpr uint32_t TX_VB_WINDOW = 4;
 inline constexpr uint16_t TX_NONE = 0xFFFF;
 inline constexpr uint8_t TX_NO_SGPR = 0xFF;
 inline constexpr uint32_t TX_CODE_INITIAL = 1u << 15;
-inline constexpr uint32_t TX_TABLE_MASKS_MAX = 6;
+inline constexpr uint32_t TX_TABLE_MASKS_MAX = 7;
 
 enum tx_resource_kind_t : uint8_t
 {

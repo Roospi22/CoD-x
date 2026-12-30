@@ -1412,6 +1412,9 @@ static uint32_t sgpr_alloc(tx_context_t* ctx, uint32_t* next, uint32_t count, ui
     return at;
 }
 
+static constexpr uint32_t TABLES = 4;
+static constexpr int32_t CBUFFER_TABLE = 2;
+
 static int32_t table_of(uint8_t kind)
 {
     switch (kind)
@@ -1421,8 +1424,10 @@ static int32_t table_of(uint8_t kind)
         return 0;
     case TX_RES_SAMPLER:
         return 1;
+    case TX_RES_CBUFFER:
+        return CBUFFER_TABLE;
     case TX_RES_UAV:
-        return 2;
+        return 3;
     default:
         return -1;
     }
@@ -1452,8 +1457,9 @@ static uint32_t place_user(tx_resource_t** list, uint32_t count, uint32_t* next,
 
 static bool layout_sgprs(tx_context_t* ctx)
 {
-    static const uint8_t TABLE_USAGE[3] = { GNM_USAGE_PTR_RESOURCE_TABLE, GNM_USAGE_PTR_SAMPLER_TABLE, GNM_USAGE_PTR_RW_RESOURCE_TABLE };
-    static const uint32_t TABLE_STRIDE[3] = { 8, 4, 8 };
+    static const uint8_t TABLE_USAGE[TABLES] = { GNM_USAGE_PTR_RESOURCE_TABLE, GNM_USAGE_PTR_SAMPLER_TABLE, GNM_USAGE_PTR_CONST_BUFFER_TABLE,
+        GNM_USAGE_PTR_RW_RESOURCE_TABLE };
+    static const uint32_t TABLE_STRIDE[TABLES] = { 8, 4, 4, 8 };
     tx_resource_t* list[TX_RESOURCES_MAX];
     bool user[TX_RESOURCES_MAX] = {};
     const uint32_t count = order_resources(ctx, list);
@@ -1485,27 +1491,50 @@ static bool layout_sgprs(tx_context_t* ctx)
         tables = total - trial_next > 240;
     }
 
-    uint8_t table_sgpr[3] = { TX_NO_SGPR, TX_NO_SGPR, TX_NO_SGPR };
-    uint32_t table_mask[3][4] = {};
+    uint8_t table_sgpr[TABLES] = { TX_NO_SGPR, TX_NO_SGPR, TX_NO_SGPR, TX_NO_SGPR };
+    uint32_t table_mask[TABLES][4] = {};
 
     ctx->table_count = 0;
 
     if (tables)
     {
-        uint32_t rest = 0;
+        uint32_t needed = 0;
+        const tx_resource_t* last_cbuffer = nullptr;
 
         for (uint32_t i = 0; i < count; ++i)
         {
             const int32_t t = table_of(list[i]->kind);
 
             if (t < 0)
-            {
-                rest += resource_size(list[i]);
-                continue;
-            }
+                return tx_fail(ctx, TRANSLATE_LIMIT, "resource kind has no table");
 
-            if (table_sgpr[t] == TX_NO_SGPR)
+            if (t == CBUFFER_TABLE)
+            {
+                needed += resource_size(list[i]);
+                last_cbuffer = list[i];
+            }
+            else if (table_sgpr[t] == TX_NO_SGPR)
+            {
                 table_sgpr[t] = 0;
+                needed += 2;
+            }
+        }
+
+        // The game never binds tables and extended user data to one shader, a shader with both reads a stray pointer and
+        // stops the GPU. Its own shaders keep the last constant buffer in registers and read the others from a table.
+        const bool cbuffer_table = needed > limit;
+
+        eud = false;
+
+        if (cbuffer_table)
+            table_sgpr[CBUFFER_TABLE] = 0;
+
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            const uint32_t t = (uint32_t)table_of(list[i]->kind);
+
+            if ((int32_t)t == CBUFFER_TABLE && (!cbuffer_table || list[i] == last_cbuffer))
+                continue;
 
             if (list[i]->api_slot >= 32 * (t == 0 ? 4u : 1u))
                 return tx_fail(ctx, TRANSLATE_LIMIT, "resource table slot out of range");
@@ -1516,14 +1545,12 @@ static bool layout_sgprs(tx_context_t* ctx)
             table_mask[t][list[i]->api_slot / 32] |= 1u << (list[i]->api_slot % 32);
         }
 
-        for (uint32_t t = 0; t < 3; ++t)
+        for (uint32_t t = 0; t < TABLES; ++t)
             if (table_sgpr[t] != TX_NO_SGPR)
             {
                 table_sgpr[t] = (uint8_t)next;
                 next += 2;
             }
-
-        eud = next + rest > limit;
     }
 
     place_user(list, count, &next, eud ? limit - 2 : limit, user);
@@ -1569,6 +1596,9 @@ static bool layout_sgprs(tx_context_t* ctx)
 
         if (user[i])
             continue;
+
+        if (!eud)
+            return tx_fail(ctx, TRANSLATE_LIMIT, "no room for the constant buffer next to the tables");
 
         list[i]->in_eud = true;
         list[i]->base_sgpr = ctx->eud_sgpr;
@@ -1681,7 +1711,7 @@ static bool layout_sgprs(tx_context_t* ctx)
         if (user[i] && !list[i]->in_table)
             resource_slot(ctx, list[i]);
 
-    for (uint32_t t = 0; t < 3; ++t)
+    for (uint32_t t = 0; t < TABLES; ++t)
     {
         if (table_sgpr[t] == TX_NO_SGPR)
             continue;
