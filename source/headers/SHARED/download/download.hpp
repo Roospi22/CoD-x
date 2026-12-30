@@ -76,6 +76,8 @@ struct download_status_t
 using download_fill_t = download_error (*)(download_item_t* items, int* count, net_stop_t stopped);
 
 bool download_start(const char* drive, const char* title_folder, download_fill_t fill);
+// Steam items fetched from now on leave out the files of other languages, English is always kept.
+void download_language(const char* zone_prefix, const char* sound_code);
 void download_accept();
 void download_cancel();
 void download_pause();

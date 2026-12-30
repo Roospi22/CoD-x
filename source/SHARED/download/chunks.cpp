@@ -173,6 +173,9 @@ static part_t* take_free()
 
     while (!part && g_chunks.left && !fetch_ended())
     {
+        while (g_chunks.next < g_chunks.list->chunks.chunk_count && g_chunks.done[g_chunks.next])
+            ++g_chunks.next;
+
         if (held() || !g_chunks.free_count || (!g_chunks.again_count && g_chunks.next == g_chunks.list->chunks.chunk_count))
         {
             wait_changed();
@@ -644,10 +647,23 @@ static bool make_state(const list_t& list, const char* folder, counters_t* count
     for (int i = 0; i < list.file_count; ++i)
         g_chunks.files[i] = { NO_FILE, 0, 0 };
 
+    // The chunks of files that are left out count as already there.
     for (uint32_t i = 0; i < list.chunks.chunk_count; ++i)
-        ++g_chunks.files[list.chunks.chunks[i].file].left;
+    {
+        const uint32_t file = list.chunks.chunks[i].file;
 
-    g_chunks.left = list.chunks.chunk_count;
+        if (list.files[file].folder)
+        {
+            g_chunks.done[i] = 1;
+            continue;
+        }
+
+        ++g_chunks.files[file].left;
+        ++g_chunks.left;
+    }
+
+    while (g_chunks.first < list.chunks.chunk_count && g_chunks.done[g_chunks.first])
+        ++g_chunks.first;
 
     for (int i = 0; i < plan.parts; ++i)
     {

@@ -172,6 +172,79 @@ static bool skipped(const char* name)
     return size > 4 && (!strcasecmp(name + size - 4, ".dll") || !strcasecmp(name + size - 4, ".exe"));
 }
 
+static const char* g_zone_language = nullptr;
+static const char* g_sound_language = nullptr;
+
+void download_language(const char* zone_prefix, const char* sound_code)
+{
+    g_zone_language = zone_prefix;
+    g_sound_language = sound_code;
+}
+
+// Workshop maps carry every language, only the game's own and English (the fallback) are worth fetching.
+static bool language_code(const char* code)
+{
+    static const char* const codes[] = { "ar", "bp", "cz", "da", "ea", "en", "es", "fj", "fr", "ge", "gp", "it", "ja", "ko", "ms", "pl", "po", "ru", "sc", "tc" };
+
+    for (const char* const known : codes)
+        if (!strncasecmp(code, known, 2))
+            return true;
+
+    return false;
+}
+
+static bool wanted_code(const char* code, const char* zone_prefix, const char* sound_code)
+{
+    return !strncasecmp(code, "en", 2) || !strncasecmp(code, zone_prefix, 2) || !strncasecmp(code, sound_code, 2);
+}
+
+// Whether the item has this zone, or any sound bank, in a language that is kept.
+static bool wanted_there(const depot_list_t& chunks, const char* name, const char* zone_prefix, const char* sound_code)
+{
+    const bool sound = !strncasecmp(name, "snd/", 4);
+
+    for (uint32_t i = 0; i < chunks.file_count; ++i)
+    {
+        const char* const other = chunks.files[i].name;
+
+        if (chunks.files[i].folder)
+            continue;
+
+        if (sound ? !strncasecmp(other, "snd/", 4) && strlen(other) > 7 && other[6] == '/' && wanted_code(other + 4, zone_prefix, sound_code)
+                  : strlen(other) > 3 && other[2] == '_' && !strcasecmp(other + 3, name + 3) && wanted_code(other, zone_prefix, sound_code))
+            return true;
+    }
+
+    return false;
+}
+
+static bool other_language(const depot_list_t& chunks, const char* name, const char* zone_prefix, const char* sound_code)
+{
+    // Sound banks are in snd/<language>/.
+    if (!strncasecmp(name, "snd/", 4) && strlen(name) > 7 && name[6] == '/')
+        return language_code(name + 4) && !wanted_code(name + 4, zone_prefix, sound_code) && wanted_there(chunks, name, zone_prefix, sound_code);
+
+    // Zones are <language>_<zone>.ff or .xpak, and <zone>.ff is in the item too.
+    const char* const dot = strrchr(name, '.');
+
+    if (strchr(name, '/') || !dot || (strcasecmp(dot, ".ff") && strcasecmp(dot, ".xpak")) || strlen(name) < 4 || name[2] != '_')
+        return false;
+
+    if (!language_code(name) || wanted_code(name, zone_prefix, sound_code) || !wanted_there(chunks, name, zone_prefix, sound_code))
+        return false;
+
+    char base[NAME_SIZE];
+
+    if (snprintf(base, sizeof(base), "%.*s.ff", (int)(dot - name - 3), name + 3) >= (int)sizeof(base))
+        return false;
+
+    for (uint32_t i = 0; i < chunks.file_count; ++i)
+        if (!strcasecmp(chunks.files[i].name, base))
+            return true;
+
+    return false;
+}
+
 static bool take_keys(steam_t* steam, const steam_item_t& details, list_t* list, uint64_t* code)
 {
     return steam && steam_depot_key(steam, details.app, details.app, list->key) && steam_manifest_code(steam, details.app, details.app, details.manifest, code);
@@ -241,6 +314,10 @@ static download_error from_steam(http_t* http, download_item_t* item, list_t* li
     list->file_count = (int)list->chunks.file_count;
     list->size = 0;
 
+    const char* const zone_prefix = g_zone_language;
+    const char* const sound_code = g_sound_language;
+    int left_out = 0;
+
     for (int i = 0; i < list->file_count; ++i)
     {
         const depot_file_t& from = list->chunks.files[i];
@@ -250,9 +327,18 @@ static download_error from_steam(http_t* http, download_item_t* item, list_t* li
         file.size = from.size;
         file.folder = from.folder || skipped(from.name) || !download_safe_name(from.name);
 
+        if (!file.folder && zone_prefix && sound_code && other_language(list->chunks, from.name, zone_prefix, sound_code))
+        {
+            file.folder = true;
+            ++left_out;
+        }
+
         if (!file.folder)
             list->size += file.size;
     }
+
+    if (left_out)
+        log_info("download", "%d files of other languages are left out", left_out);
 
     return download_error::None;
 }

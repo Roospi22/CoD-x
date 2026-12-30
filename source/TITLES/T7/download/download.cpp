@@ -586,6 +586,12 @@ static void begin(const join_t& join)
     g_paused = false;
     g_stage = stage_t::Looking;
 
+    const char* zone_prefix = nullptr;
+    const char* sound_code = nullptr;
+
+    game_language(&zone_prefix, &sound_code);
+    download_language(zone_prefix, sound_code);
+
     const bool started = workshop_job() && (download_kept(TITLE_FOLDER, MAPS_LEAF, join.workshop.id, kept, sizeof(kept)) || download_kept(TITLE_FOLDER, MODS_LEAF, join.workshop.id, kept, sizeof(kept)));
 
     if (download_start(started ? kept : g_path, TITLE_FOLDER, look_up))
