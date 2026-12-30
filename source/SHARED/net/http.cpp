@@ -17,7 +17,7 @@ static constexpr uint16_t PORT_SECURE = 443;
 
 http_t* http_create(net_stop_t stopped, bool checked)
 {
-    http_t* const http = (http_t*)codx_malloc(sizeof(http_t));
+    http_t* const http = (http_t*)arena_download_alloc(sizeof(http_t));
 
     if (!http)
         return nullptr;

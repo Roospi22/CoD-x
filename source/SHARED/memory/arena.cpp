@@ -287,6 +287,51 @@ size_t arena_spare_room()
     return g_spare_ready ? g_spare.capacity - g_spare.used : 0;
 }
 
+static heap_t g_download = {};
+static volatile bool g_download_ready = false;
+static volatile int g_download_lock = 0;
+
+void arena_download_attach(void* base, size_t size)
+{
+    heap_init(&g_download, base, size);
+    __sync_synchronize();
+    g_download_ready = true;
+}
+
+static bool download_owns(const void* pointer)
+{
+    return g_download_ready && heap_owns(&g_download, pointer);
+}
+
+static void* download_heap(void* pointer, size_t size)
+{
+    while (__sync_lock_test_and_set(&g_download_lock, 1))
+        sceKernelUsleep(20);
+
+    void* const result = size ? heap_alloc(&g_download, size) : nullptr;
+
+    if (!size)
+        heap_free(&g_download, pointer);
+
+    __sync_lock_release(&g_download_lock);
+
+    return result;
+}
+
+void* arena_download_alloc(size_t size)
+{
+    if (g_download_ready && size)
+        if (void* const pointer = download_heap(nullptr, size))
+            return pointer;
+
+    return codx_malloc(size);
+}
+
+size_t arena_download_room()
+{
+    return g_download_ready ? g_download.capacity - g_download.used : 0;
+}
+
 void* arena_spare_realloc(void* pointer, size_t size)
 {
     return spare_realloc(pointer, size);
@@ -571,6 +616,12 @@ void codx_free(void* pointer)
 {
     if (!pointer)
         return;
+
+    if (download_owns(pointer))
+    {
+        download_heap(pointer, 0);
+        return;
+    }
 
     if (spare_owns(pointer))
     {

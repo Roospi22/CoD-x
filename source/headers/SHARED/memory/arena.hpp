@@ -22,6 +22,11 @@ bool arena_spare_owns(const void* pointer);
 void arena_spare_free(void* pointer);
 size_t arena_spare_room();
 void* arena_spare_realloc(void* pointer, size_t size);
+// Memory kept for downloads only, so they stay fast after a match has used up the shared heap
+void arena_download_attach(void* base, size_t size);
+void* arena_download_alloc(size_t size);
+size_t arena_download_room();
+
 void arena_stop();
 bool arena_active();
 size_t arena_capacity();

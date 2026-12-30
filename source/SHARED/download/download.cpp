@@ -38,7 +38,7 @@ static uint8_t* g_stacks[THREADS] = {};
 bool download::begin_thread(ScePthread* thread, void* (*entry)(void*), const char* name, int slot)
 {
     if (!g_stacks[slot])
-        g_stacks[slot] = (uint8_t*)codx_malloc(STACK_SIZE + STACK_ALIGN);
+        g_stacks[slot] = (uint8_t*)arena_download_alloc(STACK_SIZE + STACK_ALIGN);
 
     if (!g_stacks[slot])
         return false;

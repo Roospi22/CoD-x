@@ -41,6 +41,7 @@ static constexpr uint32_t FILE_PROBES = 8;
 static constexpr int FILE_FLIGHTS = 64;
 static constexpr uint64_t FILE_LARGEST_SHARE = 8;
 static constexpr uint64_t FILE_ALIGN = 64;
+static constexpr size_t DOWNLOAD_MEMORY = 80ull * 1024 * 1024;
 
 struct file_id_t
 {
@@ -131,7 +132,17 @@ size_t t7_zonecache_reserve(size_t extra)
     if (mapped > zones)
     {
         items_attach((uint8_t*)block + zones, items);
-        files_attach((uint8_t*)block + zones + items, mapped - zones - items);
+
+        uint8_t* const rest = (uint8_t*)block + zones + items;
+        size_t left = mapped - zones - items;
+
+        if (is_ps5() && left > DOWNLOAD_MEMORY * 2)
+        {
+            left -= DOWNLOAD_MEMORY;
+            arena_download_attach(rest + left, DOWNLOAD_MEMORY);
+        }
+
+        files_attach(rest, left);
     }
 
     return mapped;

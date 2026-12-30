@@ -21,6 +21,15 @@ static constexpr size_t THREAD_SIZE = 144 * 1024;
 static constexpr int TRIES = 6;
 static constexpr int STATUS_OK = 200;
 static constexpr int WRITER_PRIORITY = 710;
+static constexpr int PS5_PRIORITY = 700;
+// During a match a PS5 unpacks this many parts at once, with a rest after each. A lower priority instead can freeze the game:
+// a thread that never runs again may hold a memory lock the game waits for.
+static constexpr int MATCH_UNPACKERS = 1;
+static constexpr uint64_t MATCH_REST_MAX_US = 200 * 1000;
+static constexpr uint64_t MATCH_CORE = 1ull << 5;
+static constexpr uint64_t EVERY_CORE = 0x3F;
+// Checking the parts of a stopped download is all reading and hashing, more at once leaves the menus no time.
+static constexpr int PS5_CHECKS = 2;
 static constexpr uint64_t HOLD_AFTER = 3ull * 1000 * 1000;
 static constexpr int FILE_MODE = 0777;
 static constexpr int NO_FILE = -1;
@@ -118,6 +127,24 @@ static bool held()
     return crash_frame_age() > HOLD_AFTER;
 }
 
+static volatile bool g_behind_game = false;
+static volatile int g_unpacking = 0;
+static volatile int g_checking = 0;
+
+static void raise_priority()
+{
+    if (is_ps5())
+        scePthreadSetprio(scePthreadSelf(), PS5_PRIORITY);
+}
+
+static void choose_core(uint64_t* current)
+{
+    const uint64_t wanted = g_behind_game ? MATCH_CORE : EVERY_CORE;
+
+    if (is_ps5() && *current != wanted && scePthreadSetaffinity(scePthreadSelf(), wanted) == SCE_OK)
+        *current = wanted;
+}
+
 static void wait_changed()
 {
     scePthreadCondTimedwait(&g_chunks.changed, &g_chunks.lock, WAIT_US);
@@ -208,7 +235,7 @@ static part_t* take_ready()
 
     while (!part && g_chunks.left && !fetch_ended())
     {
-        if (held() || !g_chunks.ready_count)
+        if (held() || !g_chunks.ready_count || (g_behind_game && g_unpacking >= MATCH_UNPACKERS))
         {
             wait_changed();
             continue;
@@ -222,11 +249,20 @@ static part_t* take_ready()
 
         part = g_chunks.ready[first];
         g_chunks.ready[first] = g_chunks.ready[--g_chunks.ready_count];
+        ++g_unpacking;
     }
 
     scePthreadMutexUnlock(&g_chunks.lock);
 
     return part;
+}
+
+static void unpack_ended()
+{
+    scePthreadMutexLock(&g_chunks.lock);
+    --g_unpacking;
+    scePthreadCondBroadcast(&g_chunks.changed);
+    scePthreadMutexUnlock(&g_chunks.lock);
 }
 
 static void put_ready(part_t* part)
@@ -334,11 +370,8 @@ static void put_plain(plain_t* plain, bool full)
     scePthreadMutexUnlock(&g_chunks.lock);
 }
 
-static bool kept_chunk(const depot_chunk_t& chunk, uint8_t* room)
+static bool same_chunk(const depot_chunk_t& chunk, uint8_t* room)
 {
-    if (g_chunks.list->files[chunk.file].kept < chunk.offset + chunk.size)
-        return false;
-
     uint8_t digest[SHA1_SIZE];
     const int fd = file_of(chunk.file);
 
@@ -348,6 +381,24 @@ static bool kept_chunk(const depot_chunk_t& chunk, uint8_t* room)
     sha1(room, chunk.size, digest);
 
     return !memcmp(digest, chunk.id, SHA1_SIZE);
+}
+
+static bool kept_chunk(const depot_chunk_t& chunk, uint8_t* room)
+{
+    if (g_chunks.list->files[chunk.file].kept < chunk.offset + chunk.size)
+        return false;
+
+    while (__sync_add_and_fetch(&g_checking, 1) > PS5_CHECKS && is_ps5())
+    {
+        __sync_sub_and_fetch(&g_checking, 1);
+        sceKernelUsleep(2000);
+    }
+
+    const bool same = same_chunk(chunk, room);
+
+    __sync_sub_and_fetch(&g_checking, 1);
+
+    return same;
 }
 
 static bool receive_body(http_t* http, part_t* part)
@@ -416,6 +467,7 @@ static void* connection_thread(void*)
     if (!http)
         return nullptr;
 
+    raise_priority();
     __sync_fetch_and_add(&g_chunks.connections, 1);
 
     while (part_t* const part = take_free())
@@ -476,13 +528,21 @@ static bool unpack_part(depot_unpacker_t* unpacker, part_t* part, plain_t* plain
 static void* unpack_thread(void*)
 {
     depot_unpacker_t unpacker = {};
+    uint64_t core = 0;
+
+    raise_priority();
 
     while (part_t* const part = take_ready())
     {
+        choose_core(&core);
+
         plain_t* const plain = take_empty();
 
         if (!plain)
+        {
+            unpack_ended();
             break;
+        }
 
         const uint64_t began = sceKernelGetProcessTime();
         const bool unpacked = unpack_part(&unpacker, part, plain);
@@ -491,6 +551,15 @@ static void* unpack_thread(void*)
         fetch_add(&g_chunks.unpack_bytes, g_chunks.list->chunks.chunks[plain->chunk].size);
 
         put_plain(plain, unpacked);
+
+        if (g_behind_game)
+        {
+            const uint64_t took = sceKernelGetProcessTime() - began;
+
+            sceKernelUsleep((unsigned)(took < MATCH_REST_MAX_US ? took : MATCH_REST_MAX_US));
+        }
+
+        unpack_ended();
 
         if (!unpacked && unpacker.no_memory)
         {
@@ -573,7 +642,7 @@ static void* write_thread(void*)
     stage_t stage = { stage_take(), 0, 0, 0 };
 
     __sync_fetch_and_add(&g_chunks.writers, 1);
-    scePthreadSetprio(scePthreadSelf(), WRITER_PRIORITY);
+    scePthreadSetprio(scePthreadSelf(), is_ps5() ? PS5_PRIORITY : WRITER_PRIORITY);
 
     while (plain_t* const plain = take_full())
     {
@@ -614,7 +683,9 @@ static int within(size_t value, int least, int most)
 static plan_t make_plan()
 {
     const size_t room = pool_room();
-    const size_t memory = room > MEMORY_KEPT + MEMORY_MIN ? room - MEMORY_KEPT : MEMORY_MIN;
+    const size_t shared = room > MEMORY_KEPT + MEMORY_MIN ? room - MEMORY_KEPT : MEMORY_MIN;
+    const size_t kept = arena_download_room();
+    const size_t memory = kept > MEMORY_MIN && (kept > shared || room == SIZE_MAX) ? kept : shared;
     plan_t plan = {};
 
     plan.unpackers = within(memory / MEMORY_PER_UNPACKER, UNPACKERS_MIN, UNPACKERS);
@@ -631,6 +702,7 @@ static plan_t make_plan()
 static bool make_state(const list_t& list, const char* folder, counters_t* counters, const plan_t& plan)
 {
     memset(&g_chunks, 0, sizeof(g_chunks));
+    g_unpacking = 0;
     g_chunks.list = &list;
     g_chunks.folder = folder;
     g_chunks.counters = counters;
@@ -653,7 +725,7 @@ static bool make_state(const list_t& list, const char* folder, counters_t* count
     {
         part_t& part = g_chunks.parts[i];
 
-        part.data = (uint8_t*)codx_malloc(DEPOT_PACKED_MAX);
+        part.data = (uint8_t*)arena_download_alloc(DEPOT_PACKED_MAX);
 
         if (part.data)
             g_chunks.free[g_chunks.free_count++] = &part;
@@ -663,7 +735,7 @@ static bool make_state(const list_t& list, const char* folder, counters_t* count
     {
         plain_t& plain = g_chunks.plains[i];
 
-        plain.data = (uint8_t*)codx_malloc(DEPOT_CHUNK_MAX);
+        plain.data = (uint8_t*)arena_download_alloc(DEPOT_CHUNK_MAX);
 
         if (plain.data)
             g_chunks.empty[g_chunks.empty_count++] = &plain;
@@ -689,6 +761,11 @@ static void drop_state()
     codx_free(g_chunks.files);
     codx_free(g_chunks.done);
     secure_zero(&g_chunks, sizeof(g_chunks));
+}
+
+void download_behind_game(bool on)
+{
+    g_behind_game = on && is_ps5();
 }
 
 bool download::fetch_chunks(const list_t& list, const char* folder, counters_t* counters)

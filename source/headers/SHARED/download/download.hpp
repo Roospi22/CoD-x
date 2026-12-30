@@ -79,6 +79,7 @@ bool download_start(const char* drive, const char* title_folder, download_fill_t
 void download_accept();
 void download_cancel();
 void download_pause();
+void download_behind_game(bool on);
 bool download_kept(const char* title_folder, const char* leaf, const char* name, char* drive, size_t size);
 void download_forget(const char* title_folder, const char* leaf, const char* name);
 void download_status(download_status_t* out);

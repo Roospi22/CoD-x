@@ -1609,6 +1609,7 @@ void t7_download_frame()
         else if (status.state == download_state::Running)
         {
             pause_for_match(status);
+            download_behind_game(playing());
             stay_awake();
             progress(status);
         }

@@ -7,7 +7,7 @@ static constexpr size_t WINDOW_MIN = 1024 * 1024;
 
 static void* take(void*, size_t count, size_t size)
 {
-    return codx_malloc(count * size);
+    return arena_download_alloc(count * size);
 }
 
 static void give(void*, void* address)

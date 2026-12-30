@@ -17,7 +17,7 @@ static constexpr int STATUS_OK = 200;
 
 static void* unpack_alloc(ISzAllocPtr, size_t size)
 {
-    return codx_malloc(size);
+    return arena_download_alloc(size);
 }
 
 static void unpack_free(ISzAllocPtr, void* address)
