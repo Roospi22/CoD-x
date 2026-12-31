@@ -359,6 +359,14 @@ namespace t7_addr
         inline constexpr uintptr_t Scr_ImportErrorReturn = 0x76F740;
         inline constexpr uintptr_t Scr_LoadScript = 0x76D0D0;
         inline constexpr uintptr_t Scr_AllocVariable_full = 0x784FD4;
+        inline constexpr uintptr_t SL_FindStringOfSize = 0x783750;
+        inline constexpr uintptr_t SL_ReleaseOwner = 0x784A80;
+        inline constexpr uintptr_t SL_Init_table = 0xECBB3D;
+        inline constexpr uintptr_t DB_AgeZoneStrings = 0x863740;
+        inline constexpr uintptr_t MT_AllocIndex = 0x76E070;
+        inline constexpr uintptr_t MT_FreeIndex = 0x76E630;
+        inline constexpr uintptr_t Scr_ReportVariables = 0x78A4A0;
+        inline constexpr uintptr_t scriptStringLock = 0xCF60B00;
         inline constexpr uintptr_t Scr_AllocVariable_found = 0x785087;
         inline constexpr uintptr_t BG_RegisterClientField = 0x56A410;
         inline constexpr uintptr_t BG_ClientFieldRoom = 0x569493;

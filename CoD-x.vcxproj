@@ -184,6 +184,7 @@
     <ClCompile Include="source\TITLES\T7\maps\mod_lua.cpp" />
     <ClCompile Include="source\TITLES\T7\maps\guards.cpp" />
     <ClCompile Include="source\TITLES\T7\maps\script_room.cpp" />
+    <ClCompile Include="source\TITLES\T7\maps\script_strings.cpp" />
     <ClCompile Include="source\TITLES\T7\maps\asset_room.cpp" />
     <ClCompile Include="source\TITLES\T7\maps\mod_list.cpp" />
     <ClCompile Include="source\TITLES\T7\maps\mod_menus.cpp" />

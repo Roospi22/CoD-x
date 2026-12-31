@@ -16,6 +16,7 @@ static bool install()
     t7_mod_menus_install();
     t7_map_guards_install();
     t7_script_room_install();
+    t7_script_strings_install();
     t7_asset_room_install();
     t7_table_text_install();
     t7_gsc_install();

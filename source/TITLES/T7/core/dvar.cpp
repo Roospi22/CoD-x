@@ -256,6 +256,9 @@ static uint64_t SL_FreeString_d(HOOK_ARGS)
     const uint8_t* const entry = (const uint8_t*)a2;
     const uint32_t length = (uint32_t)a3;
 
+    if (entry && t7_script_strings_free(id, entry, length))
+        return 0;
+
     if (entry && string_hashed(id, string_bucket(entry, length)))
         return ((hook_passthrough_t)SL_FreeString_s)(HOOK_FORWARD);
 
